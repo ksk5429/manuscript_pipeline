@@ -80,6 +80,18 @@ def test_add_evolution():
     assert "evolve" in proto.stages_completed
 
 
+def test_repeated_evolution_replaces_open_rewrites():
+    """After --resume a sentence is not listed twice, but an accepted rewrite stays."""
+    proto = ManuscriptProtocol.from_text("A. B.")
+    for word in ("first", "second"):
+        proto.add_evolution([{"original": "A.", "evolved": word}, {"original": "B.", "evolved": word}])
+    assert [es.evolved for es in proto.evolved_sentences] == ["second", "second"]
+    proto.accept_evolution(0)
+    proto.add_evolution([{"original": "A.", "evolved": "third"}])
+    assert [(es.original, es.evolved, es.applied) for es in proto.evolved_sentences] == [
+        ("A.", "second", True), ("B.", "second", False), ("A.", "third", False)]
+
+
 def test_get_evolved_text():
     proto = ManuscriptProtocol.from_text("It is worth noting that X is true. Also Y.")
     proto.evolved_sentences.append(EvolvedSentence(
@@ -186,14 +198,15 @@ def test_load_ignores_unknown_fields():
 
 
 def test_from_qmd_header_with_dashes():
-    """A "---" inside the YAML header does not end it."""
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "manuscript.qmd"
-        path.write_text('---\ntitle: "A --- B"\nauthor: X\n---\n\nBody.\n---\nMore.\n',
-                        encoding="utf-8")
-        proto = ManuscriptProtocol.from_qmd(path)
-    assert proto.yaml_frontmatter == {"title": "A --- B", "author": "X"}
-    assert proto.text == "Body.\n---\nMore.\n"
+    """A "---" inside the YAML header does not end it, and a byte order mark does not hide it."""
+    for encoding in ("utf-8", "utf-8-sig"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manuscript.qmd"
+            path.write_text('---\ntitle: "A --- B"\nauthor: X\n---\n\nBody.\n---\nMore.\n',
+                            encoding=encoding)
+            proto = ManuscriptProtocol.from_qmd(path)
+        assert proto.yaml_frontmatter == {"title": "A --- B", "author": "X"}, encoding
+        assert proto.text == "Body.\n---\nMore.\n", encoding
 
 
 def test_accept_one_evolution():
@@ -220,6 +233,7 @@ def run_all():
         test_add_style_check,
         test_repeated_check_replaces_flags,
         test_add_evolution,
+        test_repeated_evolution_replaces_open_rewrites,
         test_get_evolved_text,
         test_accept_all,
         test_get_flagged_sentences,

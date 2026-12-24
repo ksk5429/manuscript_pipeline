@@ -38,6 +38,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 
 from protocol import ManuscriptProtocol
@@ -257,9 +258,14 @@ def main() -> None:
     # ── Stop early, before any work, if something is missing ──────
     if args.threshold is not None and not args.check and "check" not in proto.stages_completed:
         sys.exit("  [ERROR] --threshold needs --check, or a resumed protocol that holds a check")
+    if args.evolve and not args.check and "check" not in proto.stages_completed:
+        sys.exit("  [ERROR] --evolve needs --check, or a resumed protocol that holds a check")
     if args.render and qmd_path.name != "manuscript.qmd":
         sys.exit("  [ERROR] publishing_engine renders the file manuscript.qmd of a folder, "
                  f"not {qmd_path.name}")
+    for path in (args.output, args.report):
+        if path and not Path(path).parent.is_dir():
+            sys.exit(f"  [ERROR] The folder of {path} does not exist")
     engines: dict[str, Path] = {}
     for wanted, name, option, explicit_path in (
         (args.check, "ai_style_checker", "--checker-path", args.checker_path),
@@ -273,10 +279,11 @@ def main() -> None:
             engines[name] = path
 
     output_path = args.output or "manuscript_protocol.json"
+    at_start = deepcopy(proto)
 
     def finish(exit_code: int) -> None:
         """Save what was done so far, write the report, and stop."""
-        if exit_code and not proto.stages_completed:
+        if exit_code and proto == at_start:
             sys.exit(exit_code)  # nothing was done: keep the files of an earlier run
         proto.save(output_path)
         print(f"\n{'='*60}")
@@ -357,7 +364,7 @@ def main() -> None:
                 changed = sum(1 for e in proto.evolved_sentences if e.original != e.evolved)
                 print(f"  Evolved: {n_evolved} sentences ({changed} changed)")
                 print(f"  These are suggestions in {output_path}; {qmd_path.name} is not changed")
-            if not finished:
+            if not finished or not evolver_output:
                 print(f"  [ERROR] The evolver stopped after {len(evolver_output)} of {len(flagged)} "
                       "sentences", file=sys.stderr)
                 finish(1)

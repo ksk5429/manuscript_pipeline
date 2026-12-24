@@ -86,7 +86,7 @@ class ManuscriptProtocol:
     def from_qmd(cls, qmd_path: str | Path) -> ManuscriptProtocol:
         """Create from a .qmd manuscript file."""
         path = Path(qmd_path)
-        raw = path.read_text(encoding="utf-8", errors="replace")
+        raw = path.read_text(encoding="utf-8-sig", errors="replace")
 
         yaml_data: dict[str, Any] = {}
         text = raw
@@ -142,7 +142,13 @@ class ManuscriptProtocol:
             self.stages_completed.append("check")
 
     def add_evolution(self, evolver_json: list[dict[str, Any]]) -> None:
-        """Ingest sentence_evolver --format json output."""
+        """Ingest sentence_evolver --format json output.
+
+        A new rewrite of a sentence replaces the earlier one, unless that was accepted.
+        """
+        new = {entry.get("original", "") for entry in evolver_json}
+        self.evolved_sentences = [
+            es for es in self.evolved_sentences if es.applied or es.original not in new]
         for entry in evolver_json:
             contributions = {}
             for rw in entry.get("round1", []) + entry.get("round2", []):

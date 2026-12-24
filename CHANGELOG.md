@@ -11,7 +11,9 @@
 - `--threshold` also blocks rendering together with `--evolve`, with a resumed protocol, and for the value 0
 - Every flag of a sentence reaches sentence_evolver, not only the first; its progress and error messages are shown, and the time limit of 300 seconds is gone
 - The render stage lists only the files that it wrote
-- A `---` inside the YAML header does not end it, and a header that cannot be read gives a warning
+- `--evolve` without a check, a missing folder for `-o` or `--report`: an error before any work. Before, the first replaced the protocol of an earlier run with an empty one, and the second lost the finished rewrites
+- A repeated `--evolve` replaces the earlier rewrites of a sentence instead of listing them again; accepted ones stay
+- A `---` inside the YAML header does not end it, a byte order mark does not hide it, and a header that cannot be read gives a warning
 - `pip install .` works with current setuptools, PyYAML is a declared dependency, and the package version matches the release (2026.4.2)
 
 ### Added
@@ -22,7 +24,7 @@
 - `--max-sentences` also limits `--offline`; without it, offline rewriting still takes all flagged sentences and the API the first 10
 - New tests/test_pipeline.py with stand-in engines; CI runs both test files on Python 3.10 to 3.15 with actions v7, and the whole offline chain with the main branches of the three engines
 - README: status block, setup of the engines, render stage and human-review wording match the code
-- 22 tests
+- 24 tests
 
 ## 2026.04.2 (2026-04-17)
 

@@ -239,6 +239,25 @@ def test_failed_stage_ends_with_exit_code_1():
             assert not (root / "demo" / "_output" / "new.docx").exists()
 
 
+def test_failed_run_keeps_the_files_of_another_run():
+    """--resume writes to manuscript_protocol.json, which can hold a different run."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        engines = _all_engines(root)
+        first = _run(["demo/manuscript.qmd", "--check", "-o", "first.json", *engines], cwd=root)
+        assert first.returncode == 0, first.stderr[-800:]
+        others = {root / name: f"another {name}" for name in ("manuscript_protocol.json", "report.md")}
+        for path, content in others.items():
+            path.write_text(content, encoding="utf-8")
+        for broken, args in (("checker", ["--resume", "first.json", "--check"]),
+                             ("evolver", ["--resume", "first.json", "--evolve", "--offline"]),
+                             ("", ["demo/manuscript.qmd", "--evolve", "--offline"])):
+            out = _run([*args, "--report", "report.md", *engines], cwd=root, fails=broken)
+            assert out.returncode == 1, args
+            for path, content in others.items():
+                assert path.read_text(encoding="utf-8") == content, args
+
+
 def test_wrong_input_stops_before_any_work():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -252,6 +271,9 @@ def test_wrong_input_stops_before_any_work():
              "publishing_engine not found"),
             (["demo/manuscript.qmd", "--render", "--threshold", "40", *engines],
              "--threshold needs --check"),
+            (["demo/manuscript.qmd", "--evolve", *engines], "--evolve needs --check"),
+            (["demo/manuscript.qmd", "--check", *engines, "-o", "nowhere/proto.json"],
+             "The folder of nowhere/proto.json does not exist"),
         ):
             out = _run(args, cwd=root)
             assert out.returncode == 1, args
@@ -271,6 +293,7 @@ def run_all():
         test_all_flags_of_a_sentence_reach_the_evolver,
         test_threshold_blocks_rendering,
         test_failed_stage_ends_with_exit_code_1,
+        test_failed_run_keeps_the_files_of_another_run,
         test_wrong_input_stops_before_any_work,
     ]
 

@@ -1,6 +1,6 @@
 # Manuscript Pipeline
 
-> **Status, 25 December 2026:** paused since April 2026. With the three engine repositories side by side, the offline Quick Start (`--check --evolve --offline --render`), `--report`, `--threshold` and `--resume` work today on the publishing_engine sample, and the 22 tests pass. The API mode (default model `claude-sonnet-5-6`) was not run: no live API call was made.
+> **Status, 25 December 2026:** paused since April 2026. With the three engine repositories side by side, the offline Quick Start (`--check --evolve --offline --render`), `--report`, `--threshold` and `--resume` work today on the publishing_engine sample, and the 24 tests pass. The API mode (default model `claude-sonnet-5-6`) was not run: no live API call was made.
 > Checked by an AI agent on Windows with Python 3.10 to 3.15; not checked by a person.
 
 Orchestrator for the five-engine academic manuscript toolkit. Chains detection, evolution, and rendering into a single command with shared protocol.
@@ -56,7 +56,7 @@ python pipeline.py manuscript.qmd --check --evolve \
     --engine-path  /path/to/publishing_engine
 ```
 
-A stage that fails ends the run with exit code 1. The results of the stages before it stay in the protocol file, and so do the rewrites that were finished when the API stopped answering. If the first stage fails, the files of an earlier run are not touched.
+A stage that fails ends the run with exit code 1. The results of the stages before it stay in the protocol file, and so do the rewrites that were finished when the API stopped answering. If the first stage fails, the files of an earlier run are not touched. A run that works replaces `manuscript_protocol.json`, with the rewrites in it: use `--resume` or `-o` to keep an earlier one.
 
 The engines are searched beside this folder, inside it, in your home folder, and in the folder named by the variable `ENGINES_DIR`. `pip install .` adds the command `manuscript-pipeline`; it then needs `ENGINES_DIR` or the three path options.
 
@@ -127,8 +127,8 @@ manuscript_pipeline/
 ├── pipeline.py         # CLI orchestrator (3-stage subprocess chaining)
 ├── protocol.py         # ManuscriptProtocol (shared JSON format)
 ├── tests/
-│   ├── test_protocol.py  # 13 tests (roundtrip, unknown fields, repeated check, etc.)
-│   └── test_pipeline.py  # 9 tests with stand-in engines (paths, resume, threshold, failed stages, etc.)
+│   ├── test_protocol.py  # 14 tests (roundtrip, unknown fields, repeated check, etc.)
+│   └── test_pipeline.py  # 10 tests with stand-in engines (paths, resume, threshold, failed stages, etc.)
 └── pyproject.toml
 ```
 
