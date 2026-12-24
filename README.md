@@ -1,5 +1,8 @@
 # Manuscript Pipeline
 
+> **Status, 25 December 2026:** paused since April 2026. With the three engine repositories side by side, the offline Quick Start (`--check --evolve --offline --render`), `--report`, `--threshold` and `--resume` work today on the publishing_engine sample, and the 15 tests pass. The API mode (default model `claude-sonnet-5-6`) was not run: no live API call was made.
+> Checked by an AI agent on Windows with Python 3.11, 3.12, 3.13 and 3.14; not checked by a person.
+
 Orchestrator for the five-engine academic manuscript toolkit. Chains detection, evolution, and rendering into a single command with shared protocol.
 
 ```
@@ -25,7 +28,8 @@ git clone https://github.com/ksk5429/ai_style_checker
 git clone https://github.com/ksk5429/sentence_evolver
 git clone https://github.com/ksk5429/publishing_engine
 
-# Full pipeline (check + evolve offline + render)
+# Full pipeline (check + evolve offline + render), e.g. on the sample:
+#   python manuscript_pipeline/pipeline.py publishing_engine/sample/manuscript.qmd --check --evolve --offline --render
 python pipeline.py manuscript.qmd --check --evolve --offline --render
 
 # Check only (generates protocol + report)
@@ -66,7 +70,7 @@ All engines communicate through `ManuscriptProtocol` -- a shared JSON envelope:
 
 Features:
 - **Resume from any stage** -- save protocol, review, continue later
-- **Human review between stages** -- accept/reject evolved sentences before rendering
+- **Human review between stages** -- evolved sentences are stored in the protocol and the `--report` for a person to review. Nothing applies them to the manuscript: the render stage renders the `.qmd` as it stands, so accepted rewrites must be copied into it by hand
 - **Forward-compatible** -- unknown fields in JSON are gracefully ignored
 - **Full text preserved** -- no truncation in save/load roundtrip
 
@@ -78,10 +82,10 @@ Runs [ai_style_checker](https://github.com/ksk5429/ai_style_checker) with 12 che
 ### Stage 2: Evolve (`--evolve`)
 Runs [sentence_evolver](https://github.com/ksk5429/sentence_evolver) on flagged sentences (WARNING+ severity). Two modes:
 - `--offline`: Rule-based transforms (no API, instant, free)
-- Default: Claude API with 10 writer personas + Delphi consensus + A/B validation
+- Default: Claude API with 10 writer personas + Delphi consensus + A/B validation (`--model`, default `claude-sonnet-5-6`)
 
 ### Stage 3: Render (`--render`)
-Runs [publishing_engine](https://github.com/ksk5429/publishing_engine) to generate publication-quality DOCX files (7 document types).
+Runs [publishing_engine](https://github.com/ksk5429/publishing_engine)'s `render_paper.py` on the folder of the `.qmd`: the full manuscript, the text-only manuscript and, when the folder has a `revision_marks.py`, the revised manuscript. The four companion documents (figures and tables, response to reviewers, supplementary material, cover letter) come from publishing_engine's own scripts. The stage lists every `.docx` in the folder's `_output/`, including files from earlier runs.
 
 ## Pre-render Validation Hook
 
@@ -89,8 +93,8 @@ The publishing_engine has built-in ai_style_checker integration:
 
 ```bash
 # In publishing_engine directory
-python engine/render_paper.py paperB --validate
-python engine/render_paper.py paperB --validate --threshold 30
+python engine/render_paper.py sample --validate
+python engine/render_paper.py sample --validate --threshold 30
 python engine/render_paper.py --all --validate --threshold 30
 ```
 
@@ -101,7 +105,8 @@ manuscript_pipeline/
 ├── pipeline.py         # CLI orchestrator (3-stage subprocess chaining)
 ├── protocol.py         # ManuscriptProtocol (shared JSON format)
 ├── tests/
-│   └── test_protocol.py  # 10 tests (roundtrip, unknown fields, etc.)
+│   ├── test_protocol.py  # 11 tests (roundtrip, unknown fields, repeated check, etc.)
+│   └── test_pipeline.py  # 4 tests with stand-in engines (paths, resume, default model)
 └── pyproject.toml
 ```
 
