@@ -20,7 +20,7 @@
 ### Changed
 - A stage that fails ends the run with exit code 1 (before: a warning and exit code 0); the results of earlier stages and finished rewrites are saved, and the files of an earlier run stay if there are none
 - `--max-sentences` also limits `--offline`; without it, offline rewriting still takes all flagged sentences and the API the first 10
-- New tests/test_pipeline.py with stand-in engines; CI runs both test files on Python 3.11 to 3.14 with actions v7
+- New tests/test_pipeline.py with stand-in engines; CI runs both test files on Python 3.10 to 3.15 with actions v7, and the whole offline chain with the main branches of the three engines
 - README: status block, setup of the engines, render stage and human-review wording match the code
 - 22 tests
 
