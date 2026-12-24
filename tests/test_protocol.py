@@ -47,6 +47,21 @@ def test_add_style_check():
     assert "check" in proto.stages_completed
 
 
+def test_repeated_check_replaces_flags():
+    """--resume ... --check runs the checker again: flags must be replaced, not doubled."""
+    proto = ManuscriptProtocol.from_text("Test text.")
+    checker_json = {
+        "ai_score": {"score": 45.5, "label": "Mixed signals", "breakdown": {}},
+        "results": [{"checker": "ai_patterns", "issues": [
+            {"severity": "error", "line": 5, "message": "Filler", "context": "It is X."},
+        ]}],
+    }
+    proto.add_style_check(checker_json)
+    proto.add_style_check(checker_json)
+    assert len(proto.style_flags) == 1, len(proto.style_flags)
+    assert proto.stages_completed == ["check"]
+
+
 def test_add_evolution():
     proto = ManuscriptProtocol.from_text("Test text.")
     evolver_json = [
@@ -185,6 +200,7 @@ def run_all():
     tests = [
         test_from_text,
         test_add_style_check,
+        test_repeated_check_replaces_flags,
         test_add_evolution,
         test_get_evolved_text,
         test_accept_all,

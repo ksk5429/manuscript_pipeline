@@ -117,6 +117,8 @@ class ManuscriptProtocol:
         self.ai_score = checker_json.get("ai_score", {}).get("score", 0)
         self.ai_label = checker_json.get("ai_score", {}).get("label", "")
         self.ai_score_breakdown = checker_json.get("ai_score", {}).get("breakdown", {})
+        self.style_flags = []  # a repeated check (e.g. after --resume) replaces the old flags
+        self.checker_metrics = {}
 
         for result in checker_json.get("results", []):
             checker_name = result.get("checker", "")
