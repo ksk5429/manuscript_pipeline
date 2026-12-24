@@ -57,8 +57,9 @@ def _find_engine(name: str, explicit_path: str | None = None) -> Path | None:
         Path.home() / name,                       # home directory
         Path(os.environ.get("ENGINES_DIR", "")) / name,  # env var
     ]
+    # ai_style_checker and sentence_evolver have cli.py; publishing_engine has engine/render_paper.py
     for c in candidates:
-        if c.exists() and (c / "cli.py").exists():
+        if c.exists() and ((c / "cli.py").exists() or (c / "engine" / "render_paper.py").exists()):
             return c
     return None
 
@@ -141,7 +142,7 @@ def _run_evolver_api(
     evolver_path: Path,
     personas: str | None = None,
     no_delphi: bool = False,
-    model: str = "claude-sonnet-4-20250514",
+    model: str = "claude-sonnet-5-6",
     max_sentences: int = 10,
 ) -> list[dict]:
     """Run sentence_evolver with Claude API on flagged sentences."""
@@ -268,7 +269,8 @@ def main() -> None:
     parser.add_argument("--offline", action="store_true", help="Use offline evolver (no API)")
     parser.add_argument("--personas", type=str, help="Comma-separated persona names")
     parser.add_argument("--no-delphi", action="store_true", help="Skip Delphi round")
-    parser.add_argument("--model", type=str, default="claude-sonnet-4-20250514")
+    parser.add_argument("--model", type=str, default="claude-sonnet-5-6",
+                        help="Claude model passed to sentence_evolver (default: claude-sonnet-5-6)")
     parser.add_argument("--max-sentences", type=int, default=10)
     parser.add_argument("--min-severity", type=str, default="warning",
                         choices=["info", "warning", "error", "critical"])
@@ -288,7 +290,8 @@ def main() -> None:
             sys.exit(1)
         print(f"Resumed protocol: {proto.summary()}")
     elif args.input:
-        qmd_path = Path(args.input)
+        # Absolute path: each engine runs as a subprocess in its own folder
+        qmd_path = Path(args.input).resolve()
         if not qmd_path.exists():
             print(f"File not found: {args.input}", file=sys.stderr)
             sys.exit(1)
