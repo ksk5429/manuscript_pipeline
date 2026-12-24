@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import warnings
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +22,9 @@ from typing import Any
 
 
 PROTOCOL_VERSION = "0.1.0"
+
+# YAML header: from a "---" on the first line to the next line that is only "---" or "...".
+_FRONTMATTER = re.compile(r"---[ \t]*\n((?:.*\n)*?)(?:---|\.\.\.)[ \t]*(?:\n|$)")
 
 
 @dataclass
@@ -85,15 +90,14 @@ class ManuscriptProtocol:
 
         yaml_data: dict[str, Any] = {}
         text = raw
-        if raw.startswith("---"):
-            end = raw.find("---", 3)
-            if end != -1:
-                try:
-                    import yaml
-                    yaml_data = yaml.safe_load(raw[3:end]) or {}
-                except Exception:
-                    pass
-                text = raw[end + 3:].lstrip("\n")
+        header = _FRONTMATTER.match(raw)
+        if header:
+            try:
+                import yaml
+                yaml_data = yaml.safe_load(header.group(1)) or {}
+            except Exception as e:
+                warnings.warn(f"the YAML header of {path.name} was not read: {e}")
+            text = raw[header.end():].lstrip("\n")
 
         return cls(
             source_path=str(path.resolve()),
@@ -161,6 +165,10 @@ class ManuscriptProtocol:
             if es.applied and es.original in result:
                 result = result.replace(es.original, es.evolved, 1)
         return result
+
+    def accept_evolution(self, index: int) -> None:
+        """Accept one evolved sentence, counted from 0."""
+        self.evolved_sentences[index].applied = True
 
     def accept_all_evolutions(self) -> None:
         for es in self.evolved_sentences:

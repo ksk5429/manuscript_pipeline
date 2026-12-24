@@ -185,6 +185,24 @@ def test_load_ignores_unknown_fields():
     Path(f.name).unlink(missing_ok=True)
 
 
+def test_from_qmd_header_with_dashes():
+    """A "---" inside the YAML header does not end it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "manuscript.qmd"
+        path.write_text('---\ntitle: "A --- B"\nauthor: X\n---\n\nBody.\n---\nMore.\n',
+                        encoding="utf-8")
+        proto = ManuscriptProtocol.from_qmd(path)
+    assert proto.yaml_frontmatter == {"title": "A --- B", "author": "X"}
+    assert proto.text == "Body.\n---\nMore.\n"
+
+
+def test_accept_one_evolution():
+    proto = ManuscriptProtocol.from_text("A. B.")
+    proto.evolved_sentences = [EvolvedSentence("A.", "a."), EvolvedSentence("B.", "b.")]
+    proto.accept_evolution(1)
+    assert proto.get_evolved_text() == "A. b."
+
+
 def test_summary():
     proto = ManuscriptProtocol.from_text("Test.", source="paper.qmd")
     proto.ai_score = 22.0
@@ -208,6 +226,8 @@ def run_all():
         test_save_load_roundtrip,
         test_save_load_preserves_full_text,
         test_load_ignores_unknown_fields,
+        test_from_qmd_header_with_dashes,
+        test_accept_one_evolution,
         test_summary,
     ]
 
