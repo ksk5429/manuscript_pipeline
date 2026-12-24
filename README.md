@@ -1,7 +1,7 @@
 # Manuscript Pipeline
 
-> **Status, 25 December 2026:** paused since April 2026. With the three engine repositories side by side, the offline Quick Start (`--check --evolve --offline --render`), `--report`, `--threshold` and `--resume` work today on the publishing_engine sample, and the 15 tests pass. The API mode (default model `claude-sonnet-5-6`) was not run: no live API call was made.
-> Checked by an AI agent on Windows with Python 3.11, 3.12, 3.13 and 3.14; not checked by a person.
+> **Status, 25 December 2026:** paused since April 2026. With the three engine repositories side by side, the offline Quick Start (`--check --evolve --offline --render`), `--report`, `--threshold` and `--resume` work today on the publishing_engine sample, and the 24 tests pass. The API mode (default model `claude-sonnet-5-6`) was not run: no live API call was made.
+> Checked by an AI agent on Windows with Python 3.10 to 3.15; not checked by a person.
 
 Orchestrator for the five-engine academic manuscript toolkit. Chains detection, evolution, and rendering into a single command with shared protocol.
 
@@ -28,14 +28,18 @@ git clone https://github.com/ksk5429/ai_style_checker
 git clone https://github.com/ksk5429/sentence_evolver
 git clone https://github.com/ksk5429/publishing_engine
 
+pip install -r publishing_engine/requirements.txt   # needed for --render
+pip install anthropic                               # needed for --evolve without --offline
+cd manuscript_pipeline
+
 # Full pipeline (check + evolve offline + render), e.g. on the sample:
-#   python manuscript_pipeline/pipeline.py publishing_engine/sample/manuscript.qmd --check --evolve --offline --render
+#   python pipeline.py ../publishing_engine/sample/manuscript.qmd --check --evolve --offline --render
 python pipeline.py manuscript.qmd --check --evolve --offline --render
 
 # Check only (generates protocol + report)
 python pipeline.py manuscript.qmd --check --report report.md
 
-# Check with threshold gate (blocks render if AI score > 30)
+# Check with threshold gate (exit code 1 and no render if AI score > 30)
 python pipeline.py manuscript.qmd --check --render --threshold 30
 
 # Check + evolve with Claude API (10 writer personas)
@@ -51,6 +55,10 @@ python pipeline.py manuscript.qmd --check --evolve \
     --evolver-path /path/to/sentence_evolver \
     --engine-path  /path/to/publishing_engine
 ```
+
+A stage that fails ends the run with exit code 1. The results of the stages before it stay in the protocol file, and so do the rewrites that were finished when the API stopped answering. If the first stage fails, the files of an earlier run are not touched. A run that works replaces `manuscript_protocol.json`, with the rewrites in it: use `--resume` or `-o` to keep an earlier one.
+
+The engines are searched beside this folder, inside it, in your home folder, and in the folder named by the variable `ENGINES_DIR`. `pip install .` adds the command `manuscript-pipeline`; it then needs `ENGINES_DIR` or the three path options.
 
 ## The Protocol
 
@@ -74,6 +82,18 @@ Features:
 - **Forward-compatible** -- unknown fields in JSON are gracefully ignored
 - **Full text preserved** -- no truncation in save/load roundtrip
 
+To use a rewrite, copy it into the manuscript, or let Python apply the ones you accept:
+
+```python
+from protocol import ManuscriptProtocol
+
+proto = ManuscriptProtocol.load("manuscript_protocol.json")
+for i, s in enumerate(proto.evolved_sentences):
+    print(i, s.original, "->", s.evolved)
+proto.accept_evolution(0)          # or proto.accept_all_evolutions()
+print(proto.get_evolved_text())    # the text without its YAML header
+```
+
 ## Pipeline Stages
 
 ### Stage 1: Check (`--check`)
@@ -81,11 +101,13 @@ Runs [ai_style_checker](https://github.com/ksk5429/ai_style_checker) with 12 che
 
 ### Stage 2: Evolve (`--evolve`)
 Runs [sentence_evolver](https://github.com/ksk5429/sentence_evolver) on flagged sentences (WARNING+ severity). Two modes:
-- `--offline`: Rule-based transforms (no API, instant, free)
-- Default: Claude API with 10 writer personas + Delphi consensus + A/B validation (`--model`, default `claude-sonnet-5-6`)
+- `--offline`: Rule-based transforms (no API, instant, free), on all flagged sentences
+- Default: Claude API with 10 writer personas + Delphi consensus + A/B validation (`--model`, default `claude-sonnet-5-6`), on the first 10 flagged sentences (up to 21 API calls each)
+
+`--max-sentences` changes the number.
 
 ### Stage 3: Render (`--render`)
-Runs [publishing_engine](https://github.com/ksk5429/publishing_engine)'s `render_paper.py` on the folder of the `.qmd`: the full manuscript, the text-only manuscript and, when the folder has a `revision_marks.py`, the revised manuscript. The four companion documents (figures and tables, response to reviewers, supplementary material, cover letter) come from publishing_engine's own scripts. The stage lists every `.docx` in the folder's `_output/`, including files from earlier runs.
+Runs [publishing_engine](https://github.com/ksk5429/publishing_engine)'s `render_paper.py` on the folder of the `.qmd`, which must be called `manuscript.qmd`: the full manuscript, the text-only manuscript and, when the folder has a `revision_marks.py`, the revised manuscript. The four companion documents (figures and tables, response to reviewers, supplementary material, cover letter) come from publishing_engine's own scripts. The stage lists the `.docx` files that it wrote to the folder's `_output/`.
 
 ## Pre-render Validation Hook
 
@@ -105,8 +127,8 @@ manuscript_pipeline/
 ├── pipeline.py         # CLI orchestrator (3-stage subprocess chaining)
 ├── protocol.py         # ManuscriptProtocol (shared JSON format)
 ├── tests/
-│   ├── test_protocol.py  # 11 tests (roundtrip, unknown fields, repeated check, etc.)
-│   └── test_pipeline.py  # 4 tests with stand-in engines (paths, resume, default model)
+│   ├── test_protocol.py  # 14 tests (roundtrip, unknown fields, repeated check, etc.)
+│   └── test_pipeline.py  # 10 tests with stand-in engines (paths, resume, threshold, failed stages, etc.)
 └── pyproject.toml
 ```
 
