@@ -7,10 +7,22 @@
 - Auto-discovery now finds publishing_engine (it has `engine/render_paper.py`, no `cli.py`)
 - A relative manuscript path is made absolute before the engines run in their own folders
 - A repeated check (e.g. after `--resume`) replaces the old flags instead of doubling them
+- Relative `--checker-path`, `--evolver-path` and `--engine-path` work, and a wrong one is an error; a missing engine is reported before any work is done
+- `--threshold` also blocks rendering together with `--evolve`, with a resumed protocol, and for the value 0
+- Every flag of a sentence reaches sentence_evolver, not only the first; its progress and error messages are shown, and the time limit of 300 seconds is gone
+- The render stage lists only the files that it wrote
+- A `---` inside the YAML header does not end it, and a header that cannot be read gives a warning
+- `pip install .` works with current setuptools, PyYAML is a declared dependency, and the package version matches the release (2026.4.2)
+
+### Added
+- `accept_evolution(index)` accepts a single rewrite
 
 ### Changed
+- A stage that fails ends the run with exit code 1 (before: a warning and exit code 0); the results of earlier stages and finished rewrites are saved, and the files of an earlier run stay if there are none
+- `--max-sentences` also limits `--offline`; without it, offline rewriting still takes all flagged sentences and the API the first 10
 - New tests/test_pipeline.py with stand-in engines; CI runs both test files on Python 3.11 to 3.14 with actions v7
-- README: status block, render stage and human-review wording match the code
+- README: status block, setup of the engines, render stage and human-review wording match the code
+- 22 tests
 
 ## 2026.04.2 (2026-04-17)
 
