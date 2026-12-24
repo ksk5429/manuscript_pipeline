@@ -17,10 +17,13 @@ sys.path.insert(0, str(REPO))
 
 import pipeline  # noqa: E402
 
+# The variable FAKE_FAILS names a stand-in that must fail.
 # A stand-in ai_style_checker: fails like the real one if the file is not found.
 FAKE_CHECKER = r'''
-import json, sys
+import json, os, sys
 from pathlib import Path
+if os.environ.get("FAKE_FAILS") == "checker":
+    sys.exit("checker is broken")
 if not Path(sys.argv[1]).is_file():
     print(f"Input not found: {sys.argv[1]}", file=sys.stderr)
     sys.exit(1)
@@ -29,17 +32,41 @@ print(json.dumps({
     "results": [{"checker": "ai_patterns", "issues": [{
         "severity": "warning", "line": 3, "message": "Zero-information filler phrase",
         "match": "It is worth noting that", "context": "It is worth noting that X is Y.",
-        "suggestion": ""}]}],
+        "suggestion": ""}, {
+        "severity": "warning", "line": 3, "message": "Second flag of the same sentence",
+        "match": "worth", "context": "It is worth noting that X is Y.", "suggestion": ""}, {
+        "severity": "warning", "line": 3, "message": "Filler", "match": "Moreover",
+        "context": "Moreover, Z.", "suggestion": ""}]}],
 }))
 '''
 
-# A stand-in sentence_evolver: records its arguments.
+# A stand-in sentence_evolver: records its arguments and the flags that it was given.
 FAKE_EVOLVER = r'''
-import json, sys
+import json, os, sys
 from pathlib import Path
-Path(__file__).with_name("args.json").write_text(json.dumps(sys.argv[1:]))
+if os.environ.get("FAKE_FAILS") == "evolver":
+    sys.exit("evolver is broken")
+args = sys.argv[1:]
+Path(__file__).with_name("args.json").write_text(json.dumps(args))
+if "--from-checker" in args:
+    report = json.loads(Path(args[args.index("--from-checker") + 1]).read_text(encoding="utf-8"))
+    Path(__file__).with_name("flags.json").write_text(json.dumps(
+        [[i["context"], i["message"]] for i in report["results"][0]["issues"]]))
 print(json.dumps([{"original": "It is worth noting that X is Y.", "evolved": "X is Y.",
                    "issue_flags": [], "round1": [], "round2": [], "aggregator_reasoning": ""}]))
+if os.environ.get("FAKE_FAILS") == "API behind the evolver":  # after the first sentence
+    sys.exit("API behind the evolver is broken")
+'''
+
+# A stand-in publishing_engine: writes one file.
+FAKE_RENDERER = r'''
+import os, sys
+from pathlib import Path
+if os.environ.get("FAKE_FAILS") == "renderer":
+    sys.exit("renderer is broken")
+out = Path(sys.argv[1]) / "_output"
+out.mkdir(exist_ok=True)
+(out / "new.docx").write_text("docx")
 '''
 
 MANUSCRIPT = "---\ntitle: Demo\n---\n\n# Intro\n\nIt is worth noting that X is Y.\n"
@@ -56,12 +83,26 @@ def _engines(root: Path) -> tuple[Path, Path]:
     return checker, evolver
 
 
-def _run(args: list[str], cwd: Path) -> subprocess.CompletedProcess:
+def _all_engines(root: Path) -> list[str]:
+    """Write all three stand-ins; return the options that name them, relative to `root`."""
+    _engines(root)
+    engine = root / "engines" / "publishing_engine" / "engine"
+    engine.mkdir(parents=True)
+    (engine / "render_paper.py").write_text(FAKE_RENDERER, encoding="utf-8")
+    return ["--checker-path", "engines/ai_style_checker", "--evolver-path",
+            "engines/sentence_evolver", "--engine-path", "engines/publishing_engine"]
+
+
+def _run(args: list[str], cwd: Path, fails: str = "") -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(REPO / "pipeline.py"), *args],
         cwd=str(cwd), capture_output=True, text=True, timeout=60,
-        env={**os.environ, "PYTHONUTF8": "1"},
+        env={**os.environ, "PYTHONUTF8": "1", "FAKE_FAILS": fails},
     )
+
+
+def _saved(root: Path) -> dict:
+    return json.loads((root / "manuscript_protocol.json").read_text(encoding="utf-8"))
 
 
 def test_relative_input_from_another_folder():
@@ -125,6 +166,99 @@ def test_find_engine_finds_publishing_engine():
         assert (found / "engine" / "render_paper.py").exists()
 
 
+def test_full_chain_with_relative_engine_paths():
+    """Each engine runs in its own folder, so its path must be made absolute, too."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        engines = _all_engines(root)
+        (root / "demo" / "_output").mkdir()
+        (root / "demo" / "_output" / "old.docx").write_text("from an earlier run")
+        out = _run(["demo/manuscript.qmd", "--check", "--evolve", "--offline", "--render",
+                    "--report", "report.md", *engines], cwd=root)
+        assert out.returncode == 0, out.stdout[-800:] + out.stderr[-800:]
+        data = _saved(root)
+        assert data["stages_completed"] == ["check", "evolve", "render"]
+        assert [Path(p).name for p in data["render_outputs"]] == ["new.docx"]
+        assert "X is Y." in (root / "report.md").read_text(encoding="utf-8")
+        assert (root / "demo" / "manuscript.qmd").read_text(encoding="utf-8") == MANUSCRIPT
+
+
+def test_all_flags_of_a_sentence_reach_the_evolver():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        engines = _all_engines(root)
+        flags = root / "engines" / "sentence_evolver" / "flags.json"
+        command = ["demo/manuscript.qmd", "--check", "--evolve", *engines]
+        for mode in (["--offline"], []):
+            _run([*command, *mode], cwd=root)
+            assert json.loads(flags.read_text()) == [
+                ["It is worth noting that X is Y.", "Zero-information filler phrase"],
+                ["It is worth noting that X is Y.", "Second flag of the same sentence"],
+                ["Moreover, Z.", "Filler"]], mode
+            _run([*command, *mode, "--max-sentences", "1"], cwd=root)
+            assert {s for s, _ in json.loads(flags.read_text())} == {
+                "It is worth noting that X is Y."}, mode
+
+
+def test_threshold_blocks_rendering():
+    """The score of the stand-in is 12. The gate also holds with --evolve and --resume."""
+    for extra in (["--threshold", "10"], ["--threshold", "0"],
+                  ["--evolve", "--offline", "--threshold", "10"]):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engines = _all_engines(root)
+            new = root / "demo" / "_output" / "new.docx"
+            out = _run(["demo/manuscript.qmd", "--check", "--render", *extra, *engines], cwd=root)
+            assert out.returncode == 1 and "BLOCKED" in out.stdout, extra
+            assert not new.exists(), extra
+            assert ("evolve" in _saved(root)["stages_completed"]) == ("--evolve" in extra)
+
+            resume = ["--resume", "manuscript_protocol.json", "--render", *engines, "--threshold"]
+            assert _run([*resume, "10"], cwd=root).returncode == 1
+            assert not new.exists()
+            assert _run([*resume, "20"], cwd=root).returncode == 0
+            assert new.exists()
+
+
+def test_failed_stage_ends_with_exit_code_1():
+    """A broken engine is not a score of zero, and the results so far are kept."""
+    for broken, done in (("checker", ["of an earlier run"]), ("evolver", ["check"]),
+                         ("API behind the evolver", ["check", "evolve"]),
+                         ("renderer", ["check", "evolve"])):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engines = _all_engines(root)
+            (root / "manuscript_protocol.json").write_text(
+                '{"stages_completed": ["of an earlier run"]}', encoding="utf-8")
+            out = _run(["demo/manuscript.qmd", "--check", "--evolve", "--offline", "--render",
+                        "--threshold", "40", *engines], cwd=root, fails=broken)
+            assert out.returncode == 1, broken
+            assert f"{broken} is broken" in out.stderr, out.stderr[-800:]
+            assert _saved(root)["stages_completed"] == done, broken
+            assert len(_saved(root).get("evolved_sentences", [])) == done.count("evolve"), broken
+            assert not (root / "demo" / "_output" / "new.docx").exists()
+
+
+def test_wrong_input_stops_before_any_work():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        engines = _all_engines(root)
+        (root / "demo" / "draft.qmd").write_text(MANUSCRIPT, encoding="utf-8")
+        for args, message in (
+            (["demo/draft.qmd", "--check", "--render", *engines], "not draft.qmd"),
+            (["demo/manuscript.qmd", "--check", "--checker-path", "elsewhere"],
+             "ai_style_checker not found"),
+            (["demo/manuscript.qmd", "--check", "--render", *engines[:4], "--engine-path", "elsewhere"],
+             "publishing_engine not found"),
+            (["demo/manuscript.qmd", "--render", "--threshold", "40", *engines],
+             "--threshold needs --check"),
+        ):
+            out = _run(args, cwd=root)
+            assert out.returncode == 1, args
+            assert message in out.stderr, out.stderr[-800:]
+        assert not (root / "manuscript_protocol.json").exists()
+
+
 # ── Runner ────────────────────────────────────────────────────────────
 
 def run_all():
@@ -133,6 +267,11 @@ def run_all():
         test_resume_then_evolve_offline,
         test_api_mode_default_model_is_current,
         test_find_engine_finds_publishing_engine,
+        test_full_chain_with_relative_engine_paths,
+        test_all_flags_of_a_sentence_reach_the_evolver,
+        test_threshold_blocks_rendering,
+        test_failed_stage_ends_with_exit_code_1,
+        test_wrong_input_stops_before_any_work,
     ]
 
     passed = 0

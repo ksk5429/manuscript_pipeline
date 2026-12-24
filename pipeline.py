@@ -37,21 +37,16 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from protocol import ManuscriptProtocol
 
 
 def _find_engine(name: str, explicit_path: str | None = None) -> Path | None:
-    """Locate an engine directory by searching common locations."""
-    if explicit_path:
-        p = Path(explicit_path)
-        if p.exists():
-            return p
-
-    # Search relative to this script, then parent, then siblings
+    """Locate an engine directory: the given path, or else the common locations."""
     here = Path(__file__).parent
-    candidates = [
+    candidates = [Path(explicit_path)] if explicit_path else [
         here.parent / name,                      # sibling directory
         here / name,                              # subdirectory
         Path.home() / name,                       # home directory
@@ -60,14 +55,13 @@ def _find_engine(name: str, explicit_path: str | None = None) -> Path | None:
     # ai_style_checker and sentence_evolver have cli.py; publishing_engine has engine/render_paper.py
     for c in candidates:
         if c.exists() and ((c / "cli.py").exists() or (c / "engine" / "render_paper.py").exists()):
-            return c
+            return c.resolve()  # absolute, because each engine runs in its own folder
     return None
 
 
 def _run_checker(
     qmd_path: Path,
     checker_path: Path,
-    threshold: float | None = None,
     checkers: str | None = None,
 ) -> dict:
     """Run ai_style_checker and return JSON output."""
@@ -77,15 +71,14 @@ def _run_checker(
         str(qmd_path),
         "--format", "json",
     ]
-    if threshold is not None:
-        cmd.extend(["--threshold", str(threshold)])
     if checkers:
         cmd.extend(["--checkers", checkers])
 
     result = subprocess.run(
         cmd,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         cwd=str(checker_path),
         env={**os.environ, "PYTHONUTF8": "1"},
         timeout=120,
@@ -104,110 +97,60 @@ def _run_checker(
         return {}
 
 
-def _run_evolver_offline(
+def _run_evolver(
     flagged_sentences: list[tuple[str, list[str]]],
     evolver_path: Path,
-) -> list[dict]:
-    """Run sentence_evolver in offline mode on flagged sentences."""
-    results = []
-    for sentence, flags in flagged_sentences:
-        cmd = [
-            sys.executable,
-            str(evolver_path / "cli.py"),
-            sentence,
-            "--offline",
-            "--format", "json",
-        ]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            cwd=str(evolver_path),
-            env={**os.environ, "PYTHONUTF8": "1"},
-        )
-        try:
-            parsed = json.loads(result.stdout)
-            if parsed:
-                # Add flags to the result
-                for entry in parsed:
-                    entry["issue_flags"] = flags
-                results.extend(parsed)
-        except json.JSONDecodeError:
-            pass
-    return results
-
-
-def _run_evolver_api(
-    flagged_sentences: list[tuple[str, list[str]]],
-    evolver_path: Path,
-    personas: str | None = None,
-    no_delphi: bool = False,
-    model: str = "claude-sonnet-5-6",
-    max_sentences: int = 10,
-) -> list[dict]:
-    """Run sentence_evolver with Claude API on flagged sentences."""
-    # Write flagged sentences to a temp JSON for --from-checker format
-    checker_json = {
+    options: list[str],
+) -> tuple[list[dict], bool]:
+    """Run sentence_evolver on flagged sentences. Return its JSON output and whether it finished."""
+    # The evolver reads the format of ai_style_checker
+    report = {
         "results": [{
             "checker": "pipeline",
             "issues": [
-                {
-                    "severity": "warning",
-                    "line": 0,
-                    "message": flags[0] if flags else "",
-                    "context": sentence,
-                }
-                for sentence, flags in flagged_sentences[:max_sentences]
+                {"severity": "warning", "message": message, "context": sentence}
+                for sentence, messages in flagged_sentences
+                for message in messages
             ],
         }]
     }
 
-    import tempfile
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=".json", delete=False, encoding="utf-8"
-    ) as f:
-        json.dump(checker_json, f)
-        temp_path = f.name
+    with tempfile.TemporaryDirectory() as tmp:
+        report_path = Path(tmp) / "flagged.json"
+        report_path.write_text(json.dumps(report), encoding="utf-8")
 
-    try:
-        cmd = [
-            sys.executable,
-            str(evolver_path / "cli.py"),
-            "--from-checker", temp_path,
-            "--format", "json",
-            "--model", model,
-        ]
-        if personas:
-            cmd.extend(["--personas", personas])
-        if no_delphi:
-            cmd.append("--no-delphi")
-
+        # stderr goes to the terminal: it shows the progress and the API errors.
+        # No time limit: one sentence takes up to 21 API calls.
         result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
+            [
+                sys.executable,
+                str(evolver_path / "cli.py"),
+                "--from-checker", str(report_path),
+                "--max-sentences", str(len(flagged_sentences)),
+                "--format", "json",
+                *options,
+            ],
+            stdout=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
             cwd=str(evolver_path),
             env={**os.environ, "PYTHONUTF8": "1"},
-            timeout=300,
         )
-        try:
-            return json.loads(result.stdout)
-        except json.JSONDecodeError:
-            print(f"  [ERROR] Evolver output not valid JSON", file=sys.stderr)
-            return []
-    finally:
-        Path(temp_path).unlink(missing_ok=True)
+
+    try:
+        return json.loads(result.stdout), result.returncode == 0
+    except json.JSONDecodeError:
+        print("  [ERROR] Evolver output not valid JSON", file=sys.stderr)
+        return [], False
 
 
-def _run_renderer(
-    qmd_path: Path,
-    engine_path: Path,
-    protocol: ManuscriptProtocol,
-) -> list[str]:
-    """Run publishing_engine to render DOCX files."""
+def _run_renderer(qmd_path: Path, engine_path: Path) -> list[str]:
+    """Run publishing_engine and return the DOCX files that it wrote."""
     # The publishing_engine expects a paper directory, not a single file.
     # We pass the parent directory of the .qmd file.
     paper_dir = qmd_path.parent
+    output_dir = paper_dir / "_output"
+    before = {f: f.stat().st_mtime_ns for f in output_dir.glob("*.docx")}
 
     cmd = [
         sys.executable,
@@ -218,7 +161,8 @@ def _run_renderer(
     result = subprocess.run(
         cmd,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         cwd=str(engine_path),
         env={**os.environ, "PYTHONUTF8": "1"},
         timeout=120,
@@ -226,17 +170,20 @@ def _run_renderer(
 
     if result.returncode != 0:
         print(f"  [ERROR] Renderer failed:", file=sys.stderr)
-        print(f"  {result.stderr[:300]}", file=sys.stderr)
+        print(f"  {result.stderr[-500:]}", file=sys.stderr)
         return []
 
-    # Find generated DOCX files
-    output_dir = paper_dir / "_output"
-    if output_dir.exists():
-        return [str(f) for f in output_dir.glob("*.docx")]
-    return []
+    # Leave out files from earlier runs
+    return [str(f) for f in sorted(output_dir.glob("*.docx"))
+            if f.stat().st_mtime_ns != before.get(f)]
 
 
 def main() -> None:
+    # Keep the messages in order when the output goes to a file, and never stop at a
+    # character that the local code page lacks
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True, errors="replace")
+
     parser = argparse.ArgumentParser(
         prog="manuscript_pipeline",
         description="Orchestrate ai_style_checker + sentence_evolver + publishing_engine",
@@ -262,7 +209,8 @@ def main() -> None:
     parser.add_argument("--engine-path", type=str, help="Path to publishing_engine repo")
 
     # Check options
-    parser.add_argument("--threshold", type=float, help="Block render if AI score exceeds this")
+    parser.add_argument("--threshold", type=float,
+                        help="If the AI score exceeds this, do not render and end with exit code 1")
     parser.add_argument("--checkers", type=str, help="Comma-separated checker names")
 
     # Evolve options
@@ -271,7 +219,8 @@ def main() -> None:
     parser.add_argument("--no-delphi", action="store_true", help="Skip Delphi round")
     parser.add_argument("--model", type=str, default="claude-sonnet-5-6",
                         help="Claude model passed to sentence_evolver (default: claude-sonnet-5-6)")
-    parser.add_argument("--max-sentences", type=int, default=10)
+    parser.add_argument("--max-sentences", type=int,
+                        help="Max sentences to evolve (default: 10 with the API, all with --offline)")
     parser.add_argument("--min-severity", type=str, default="warning",
                         choices=["info", "warning", "error", "critical"])
 
@@ -305,50 +254,73 @@ def main() -> None:
         print("\nNo stages specified. Use --check, --evolve, and/or --render.")
         sys.exit(1)
 
+    # ── Stop early, before any work, if something is missing ──────
+    if args.threshold is not None and not args.check and "check" not in proto.stages_completed:
+        sys.exit("  [ERROR] --threshold needs --check, or a resumed protocol that holds a check")
+    if args.render and qmd_path.name != "manuscript.qmd":
+        sys.exit("  [ERROR] publishing_engine renders the file manuscript.qmd of a folder, "
+                 f"not {qmd_path.name}")
+    engines: dict[str, Path] = {}
+    for wanted, name, option, explicit_path in (
+        (args.check, "ai_style_checker", "--checker-path", args.checker_path),
+        (args.evolve, "sentence_evolver", "--evolver-path", args.evolver_path),
+        (args.render, "publishing_engine", "--engine-path", args.engine_path),
+    ):
+        if wanted:
+            path = _find_engine(name, explicit_path)
+            if path is None:
+                sys.exit(f"  [ERROR] {name} not found. Clone it beside this folder or use {option}")
+            engines[name] = path
+
+    output_path = args.output or "manuscript_protocol.json"
+
+    def finish(exit_code: int) -> None:
+        """Save what was done so far, write the report, and stop."""
+        if exit_code and not proto.stages_completed:
+            sys.exit(exit_code)  # nothing was done: keep the files of an earlier run
+        proto.save(output_path)
+        print(f"\n{'='*60}")
+        print(f"  {proto.summary()}")
+        print(f"  Protocol saved: {output_path}")
+        print(f"{'='*60}\n")
+        if args.report:
+            _generate_report(proto, args.report)
+            print(f"  Report saved: {args.report}")
+        sys.exit(exit_code)
+
     # ── Stage 1: Check ────────────────────────────────────────────
     if args.check:
-        checker_path = _find_engine("ai_style_checker", args.checker_path)
-        if not checker_path:
-            print("  [ERROR] ai_style_checker not found. Use --checker-path", file=sys.stderr)
-            sys.exit(1)
-
         print(f"\n{'='*60}")
         print(f"  STAGE 1: AI Style Check")
         print(f"{'='*60}")
 
-        checker_output = _run_checker(qmd_path, checker_path, args.threshold, args.checkers)
-        if checker_output:
-            proto.add_style_check(checker_output)
-            ai_score = proto.ai_score
-            n_flags = len(proto.style_flags)
-            print(f"  Score: {ai_score}/100 -- {proto.ai_label}")
-            print(f"  Flags: {n_flags} total")
+        checker_output = _run_checker(qmd_path, engines["ai_style_checker"], args.checkers)
+        if not checker_output:
+            print("  [ERROR] No checker output received", file=sys.stderr)
+            finish(1)
 
-            # Count by severity
-            sev_counts: dict[str, int] = {}
-            for f in proto.style_flags:
-                sev_counts[f.severity] = sev_counts.get(f.severity, 0) + 1
-            for sev in ["critical", "error", "warning", "info"]:
-                if sev in sev_counts:
-                    print(f"    [{sev.upper()}]: {sev_counts[sev]}")
+        proto.add_style_check(checker_output)
+        proto.save(output_path)
+        print(f"  Score: {proto.ai_score}/100 -- {proto.ai_label}")
+        print(f"  Flags: {len(proto.style_flags)} total")
 
-            # Threshold gate
-            if args.threshold and ai_score > args.threshold:
-                print(f"\n  BLOCKED: AI score {ai_score} exceeds threshold {args.threshold}")
-                print(f"  Run --evolve to fix flagged sentences before rendering.")
-                if not args.evolve:
-                    proto.save(args.output or "manuscript_protocol.json")
-                    sys.exit(1)
-        else:
-            print("  [WARN] No checker output received")
+        # Count by severity
+        sev_counts: dict[str, int] = {}
+        for f in proto.style_flags:
+            sev_counts[f.severity] = sev_counts.get(f.severity, 0) + 1
+        for sev in ["critical", "error", "warning", "info"]:
+            if sev in sev_counts:
+                print(f"    [{sev.upper()}]: {sev_counts[sev]}")
+
+    # Threshold gate
+    blocked = args.threshold is not None and proto.ai_score > args.threshold
+    if blocked:
+        print(f"\n  BLOCKED: AI score {proto.ai_score} exceeds threshold {args.threshold}")
+        if not args.evolve:
+            finish(1)
 
     # ── Stage 2: Evolve ───────────────────────────────────────────
     if args.evolve:
-        evolver_path = _find_engine("sentence_evolver", args.evolver_path)
-        if not evolver_path:
-            print("  [ERROR] sentence_evolver not found. Use --evolver-path", file=sys.stderr)
-            sys.exit(1)
-
         print(f"\n{'='*60}")
         print(f"  STAGE 2: Sentence Evolution")
         print(f"{'='*60}")
@@ -356,67 +328,65 @@ def main() -> None:
         flagged = proto.get_flagged_sentences(min_severity=args.min_severity)
         print(f"  Flagged sentences: {len(flagged)}")
 
+        limit = args.max_sentences
+        if limit is None:
+            limit = len(flagged) if args.offline else 10
+        if len(flagged) > limit:
+            print(f"  Evolving the first {limit}; --max-sentences sets the limit")
+            flagged = flagged[:limit]
+
         if flagged:
             if args.offline:
                 print(f"  Mode: offline (rule-based)")
-                evolver_output = _run_evolver_offline(flagged, evolver_path)
+                options = ["--offline"]
             else:
                 print(f"  Mode: API ({args.model})")
                 print(f"  Personas: {args.personas or 'all 10'}")
                 print(f"  Delphi: {'disabled' if args.no_delphi else 'enabled'}")
-                evolver_output = _run_evolver_api(
-                    flagged, evolver_path,
-                    personas=args.personas,
-                    no_delphi=args.no_delphi,
-                    model=args.model,
-                    max_sentences=args.max_sentences,
-                )
+                options = ["--model", args.model]
+                if args.personas:
+                    options.extend(["--personas", args.personas])
+                if args.no_delphi:
+                    options.append("--no-delphi")
 
+            evolver_output, finished = _run_evolver(flagged, engines["sentence_evolver"], options)
             if evolver_output:
                 proto.add_evolution(evolver_output)
+                proto.save(output_path)
                 n_evolved = len(proto.evolved_sentences)
                 changed = sum(1 for e in proto.evolved_sentences if e.original != e.evolved)
                 print(f"  Evolved: {n_evolved} sentences ({changed} changed)")
-            else:
-                print("  [WARN] No evolver output received")
+                print(f"  These are suggestions in {output_path}; {qmd_path.name} is not changed")
+            if not finished:
+                print(f"  [ERROR] The evolver stopped after {len(evolver_output)} of {len(flagged)} "
+                      "sentences", file=sys.stderr)
+                finish(1)
         else:
             print("  No sentences to evolve (no flags at minimum severity)")
 
     # ── Stage 3: Render ───────────────────────────────────────────
     if args.render:
-        engine_path = _find_engine("publishing_engine", args.engine_path)
-        if not engine_path:
-            print("  [ERROR] publishing_engine not found. Use --engine-path", file=sys.stderr)
-            sys.exit(1)
-
         print(f"\n{'='*60}")
         print(f"  STAGE 3: DOCX Rendering")
         print(f"{'='*60}")
 
-        outputs = _run_renderer(qmd_path, engine_path, proto)
+        if blocked:
+            print("  Not rendered: the AI score exceeds the threshold")
+            finish(1)
+
+        outputs = _run_renderer(qmd_path, engines["publishing_engine"])
+        if not outputs:
+            print("  [ERROR] No DOCX files generated", file=sys.stderr)
+            finish(1)
+
         proto.render_outputs = outputs
         if "render" not in proto.stages_completed:
             proto.stages_completed.append("render")
+        print(f"  Generated {len(outputs)} DOCX files:")
+        for out in outputs:
+            print(f"    {Path(out).name}")
 
-        if outputs:
-            print(f"  Generated {len(outputs)} DOCX files:")
-            for out in outputs:
-                print(f"    {Path(out).name}")
-        else:
-            print("  [WARN] No DOCX files generated")
-
-    # ── Save protocol ─────────────────────────────────────────────
-    output_path = args.output or "manuscript_protocol.json"
-    proto.save(output_path)
-    print(f"\n{'='*60}")
-    print(f"  {proto.summary()}")
-    print(f"  Protocol saved: {output_path}")
-    print(f"{'='*60}\n")
-
-    # ── Generate report ───────────────────────────────────────────
-    if args.report:
-        _generate_report(proto, args.report)
-        print(f"  Report saved: {args.report}")
+    finish(1 if blocked else 0)
 
 
 def _generate_report(proto: ManuscriptProtocol, path: str) -> None:
