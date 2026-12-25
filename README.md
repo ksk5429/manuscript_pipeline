@@ -32,10 +32,10 @@ pip install -r publishing_engine/requirements.txt   # needed for --render
 pip install anthropic                               # needed for --evolve without --offline
 cd manuscript_pipeline
 
-# Full pipeline (check + evolve offline + render), e.g. on the sample:
-#   python pipeline.py ../publishing_engine/sample/manuscript.qmd --check --evolve --offline --render
-python pipeline.py manuscript.qmd --check --evolve --offline --render
+# Full pipeline (check + evolve offline + render) on the sample
+python pipeline.py ../publishing_engine/sample/manuscript.qmd --check --evolve --offline --render
 
+# From here on, manuscript.qmd stands for your own file
 # Check only (generates protocol + report)
 python pipeline.py manuscript.qmd --check --report report.md
 
